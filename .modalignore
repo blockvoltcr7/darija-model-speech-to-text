@@ -1,0 +1,11 @@
+.env
+.venv
+__pycache__
+.git
+output
+entry-point-audio-files
+*.b64
+*.wav
+*.mp3
+*.m4a
+*.ogg

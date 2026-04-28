@@ -1,0 +1,14 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+sample.b64
+*.b64
+output/*
+!output/.gitkeep
+entry-point-audio-files/*
+!entry-point-audio-files/.gitkeep
