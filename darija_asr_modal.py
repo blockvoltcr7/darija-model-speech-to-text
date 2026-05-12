@@ -1,6 +1,7 @@
 import base64
 import binascii
 import os
+import subprocess
 import tempfile
 import time
 from typing import Any
@@ -102,6 +103,50 @@ def _safe_audio_suffix(filename: str) -> str:
     return suffix
 
 
+def _normalize_audio_for_asr(input_path: str) -> str:
+    """Convert uploaded audio into a stable format for the Whisper pipeline."""
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as normalized_audio:
+        normalized_path = normalized_audio.name
+
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        input_path,
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-acodec",
+        "pcm_s16le",
+        normalized_path,
+    ]
+
+    try:
+        subprocess.run(
+            command,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        try:
+            os.remove(normalized_path)
+        except FileNotFoundError:
+            pass
+
+        detail = (exc.stderr or exc.stdout or "ffmpeg could not decode audio").strip()
+        raise ValueError(
+            f"Audio could not be decoded or normalized: {detail[:500]}"
+        ) from exc
+
+    return normalized_path
+
+
 @app.cls(
     image=model_image,
     gpu="L4",
@@ -162,8 +207,10 @@ class DarijaASR:
             temp_path = temp_audio.name
 
         started = time.perf_counter()
+        normalized_path = None
         try:
-            output = self.asr(temp_path)
+            normalized_path = _normalize_audio_for_asr(temp_path)
+            output = self.asr(normalized_path)
             return {
                 "text": output.get("text", "").strip(),
                 "model": LORA_MODEL,
@@ -177,6 +224,11 @@ class DarijaASR:
                 os.remove(temp_path)
             except FileNotFoundError:
                 pass
+            if normalized_path:
+                try:
+                    os.remove(normalized_path)
+                except FileNotFoundError:
+                    pass
 
     @modal.method()
     def transcribe_file(self, audio_bytes: bytes, filename: str = "audio.wav") -> dict[str, Any]:
@@ -222,6 +274,10 @@ def web():
             "base_model": BASE_MODEL,
         }
 
+    @api.get("/transcribe/healthz")
+    def transcribe_healthz() -> dict[str, str]:
+        return healthz()
+
     @api.post("/transcribe", response_model=TranscribeResponse)
     def transcribe(
         payload: TranscribeRequest,
@@ -233,7 +289,10 @@ def web():
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        return DarijaASR().transcribe_file.remote(audio_bytes, payload.filename)
+        try:
+            return DarijaASR().transcribe_file.remote(audio_bytes, payload.filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @api.post("/", response_model=TranscribeResponse)
     def transcribe_root(
